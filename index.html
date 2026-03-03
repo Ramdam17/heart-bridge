@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Heart Bridge</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #1a1a2e;
+      color: #eee;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2rem;
+      padding: 2rem;
+    }
+
+    h1 {
+      font-size: 1.6rem;
+      letter-spacing: .05em;
+      color: #e84393;
+    }
+
+    .cards {
+      display: flex;
+      gap: 1.5rem;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .card {
+      background: #16213e;
+      border-radius: 16px;
+      padding: 1.5rem 2rem;
+      min-width: 220px;
+      text-align: center;
+      box-shadow: 0 4px 24px rgba(0,0,0,.3);
+    }
+
+    .card h2 {
+      font-size: 1rem;
+      margin-bottom: .75rem;
+      color: #a29bfe;
+    }
+
+    .status {
+      font-size: .85rem;
+      margin-top: .5rem;
+      color: #636e72;
+      min-height: 1.2em;
+    }
+    .status.connected { color: #00b894; }
+    .status.error { color: #d63031; }
+
+    button {
+      background: #6c5ce7;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: .6rem 1.4rem;
+      font-size: .9rem;
+      cursor: pointer;
+      transition: background .2s;
+    }
+    button:hover { background: #a29bfe; }
+    button:disabled {
+      background: #444;
+      cursor: not-allowed;
+    }
+
+    /* BPM display */
+    .bpm-zone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: .5rem;
+    }
+
+    .bpm-value {
+      font-size: 3.5rem;
+      font-weight: 700;
+      color: #e84393;
+      line-height: 1;
+    }
+
+    .bpm-label {
+      font-size: .9rem;
+      color: #636e72;
+    }
+
+    /* Heart animation */
+    .heart-container {
+      position: relative;
+      width: 100px;
+      height: 90px;
+    }
+
+    .heart {
+      width: 100px;
+      height: 90px;
+      /* drawn with CSS */
+      position: relative;
+      transform-origin: center center;
+      animation: none;
+    }
+
+    .heart::before,
+    .heart::after {
+      content: '';
+      position: absolute;
+      width: 52px;
+      height: 80px;
+      background: #e84393;
+      border-radius: 52px 52px 0 0;
+    }
+
+    .heart::before {
+      left: 50px;
+      top: 0;
+      transform: rotate(-45deg);
+      transform-origin: 0 100%;
+    }
+
+    .heart::after {
+      left: 0;
+      top: 0;
+      transform: rotate(45deg);
+      transform-origin: 100% 100%;
+    }
+
+    @keyframes pulse {
+      0%   { transform: scale(1); }
+      15%  { transform: scale(1.25); }
+      30%  { transform: scale(1); }
+      45%  { transform: scale(1.12); }
+      60%  { transform: scale(1); }
+      100% { transform: scale(1); }
+    }
+
+    .heart.beating {
+      animation-name: pulse;
+      animation-timing-function: ease-in-out;
+      animation-iteration-count: infinite;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>&#x1F493; Heart Bridge</h1>
+
+  <div class="cards">
+    <!-- Watch card -->
+    <div class="card">
+      <h2>&#x231A; Watch / Band</h2>
+      <button id="btn-watch">Connect Watch</button>
+      <div id="status-watch" class="status">Not connected</div>
+    </div>
+
+    <!-- Vibe card -->
+    <div class="card">
+      <h2>&#x1F496; Vibe Heart</h2>
+      <button id="btn-vibe">Connect Vibe</button>
+      <div id="status-vibe" class="status">Not connected</div>
+    </div>
+  </div>
+
+  <!-- BPM + heart -->
+  <div class="bpm-zone">
+    <div class="heart-container">
+      <div class="heart" id="heart"></div>
+    </div>
+    <div class="bpm-value" id="bpm-value">--</div>
+    <div class="bpm-label">BPM</div>
+  </div>
+
+  <script>
+    // ---- State ----
+    let watchDevice = null;
+    let vibeDevice = null;
+    let vibeCharByte = null;   // 0xFEDB  (1-byte integer)
+    let vibeCharStr  = null;   // 0xFEDC  (string up to 3 chars)
+    let currentBPM = 0;
+
+    // ---- DOM refs ----
+    const btnWatch    = document.getElementById('btn-watch');
+    const btnVibe     = document.getElementById('btn-vibe');
+    const statusWatch = document.getElementById('status-watch');
+    const statusVibe  = document.getElementById('status-vibe');
+    const bpmValue    = document.getElementById('bpm-value');
+    const heart       = document.getElementById('heart');
+
+    // ---- Helpers ----
+    function setStatus(el, text, cls) {
+      el.textContent = text;
+      el.className = 'status' + (cls ? ' ' + cls : '');
+    }
+
+    function updateHeartAnimation(bpm) {
+      if (bpm > 0) {
+        heart.classList.add('beating');
+        // one full beat cycle = 60/bpm seconds
+        heart.style.animationDuration = (60 / bpm) + 's';
+      } else {
+        heart.classList.remove('beating');
+      }
+    }
+
+    // ---- Send BPM to Vibe ----
+    async function sendBPMToVibe(bpm) {
+      if (!vibeCharByte && !vibeCharStr) return;
+
+      try {
+        if (bpm <= 255 && vibeCharByte) {
+          // Use the 1-byte integer characteristic
+          const buf = new Uint8Array([bpm]);
+          await vibeCharByte.writeValue(buf);
+        } else if (vibeCharStr) {
+          // Use the string characteristic for larger values
+          const encoder = new TextEncoder();
+          await vibeCharStr.writeValue(encoder.encode(String(bpm)));
+        }
+      } catch (err) {
+        console.warn('Failed to send BPM to Vibe:', err);
+        setStatus(statusVibe, 'Send error – reconnect?', 'error');
+      }
+    }
+
+    // ---- Watch (Heart Rate) ----
+    btnWatch.addEventListener('click', async () => {
+      try {
+        setStatus(statusWatch, 'Scanning…');
+        watchDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ services: ['heart_rate'] }],
+          optionalServices: ['heart_rate']
+        });
+
+        watchDevice.addEventListener('gattserverdisconnected', () => {
+          setStatus(statusWatch, 'Disconnected', 'error');
+          currentBPM = 0;
+          bpmValue.textContent = '--';
+          updateHeartAnimation(0);
+        });
+
+        setStatus(statusWatch, 'Connecting…');
+        const server = await watchDevice.gatt.connect();
+        const service = await server.getPrimaryService('heart_rate');
+        const char = await service.getCharacteristic('heart_rate_measurement');
+
+        await char.startNotifications();
+        char.addEventListener('characteristicvaluechanged', (e) => {
+          const value = e.target.value;
+          // Heart Rate Measurement format (Bluetooth spec)
+          const flags = value.getUint8(0);
+          let bpm;
+          if (flags & 0x01) {
+            bpm = value.getUint16(1, true);
+          } else {
+            bpm = value.getUint8(1);
+          }
+
+          currentBPM = bpm;
+          bpmValue.textContent = bpm;
+          updateHeartAnimation(bpm);
+          sendBPMToVibe(bpm);
+        });
+
+        setStatus(statusWatch, 'Connected ✓', 'connected');
+      } catch (err) {
+        console.error(err);
+        setStatus(statusWatch, err.message || 'Connection failed', 'error');
+      }
+    });
+
+    // ---- Vibe Heart ----
+    btnVibe.addEventListener('click', async () => {
+      try {
+        setStatus(statusVibe, 'Scanning…');
+        vibeDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: 'Vibe' }],
+          optionalServices: [0xFEDA]
+        });
+
+        // Also try matching names containing "vibe" (case-insensitive handled by browser)
+        // The Arduino sets name to "DemoVibe0001Blue"
+
+        vibeDevice.addEventListener('gattserverdisconnected', () => {
+          setStatus(statusVibe, 'Disconnected', 'error');
+          vibeCharByte = null;
+          vibeCharStr = null;
+        });
+
+        setStatus(statusVibe, 'Connecting…');
+        const server = await vibeDevice.gatt.connect();
+        const service = await server.getPrimaryService(0xFEDA);
+
+        // Get both writable characteristics
+        try {
+          vibeCharByte = await service.getCharacteristic(0xFEDB);
+        } catch (_) {
+          console.warn('Characteristic 0xFEDB not found');
+        }
+
+        try {
+          vibeCharStr = await service.getCharacteristic(0xFEDC);
+        } catch (_) {
+          console.warn('Characteristic 0xFEDC not found');
+        }
+
+        if (!vibeCharByte && !vibeCharStr) {
+          throw new Error('No writable characteristic found');
+        }
+
+        setStatus(statusVibe, 'Connected ✓', 'connected');
+
+        // If we already have a BPM, send it right away
+        if (currentBPM > 0) {
+          sendBPMToVibe(currentBPM);
+        }
+      } catch (err) {
+        console.error(err);
+        setStatus(statusVibe, err.message || 'Connection failed', 'error');
+      }
+    });
+  </script>
+</body>
+</html>
