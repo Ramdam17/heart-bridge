@@ -281,12 +281,9 @@
       try {
         setStatus(statusVibe, 'Scanning…');
         vibeDevice = await navigator.bluetooth.requestDevice({
-          filters: [{ namePrefix: 'Vibe' }],
+          filters: [{ name: 'Lofelt_Vibe_Blue' }],
           optionalServices: [0xFEDA]
         });
-
-        // Also try matching names containing "vibe" (case-insensitive handled by browser)
-        // The Arduino sets name to "DemoVibe0001Blue"
 
         vibeDevice.addEventListener('gattserverdisconnected', () => {
           setStatus(statusVibe, 'Disconnected', 'error');
